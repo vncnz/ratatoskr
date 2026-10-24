@@ -850,6 +850,8 @@ fn query_and_send(
             current_paths.insert(path.to_string());
             if let Some(dev) = read_upower_device(conn, &path) {
                 devices.insert(path.to_string(), dev);
+            } else {
+                devices.remove(path.as_str());
             }
         }
     }
@@ -891,7 +893,7 @@ fn read_upower_device(conn: &Connection, path: &OwnedObjectPath) -> Option<Batte
         "org.freedesktop.UPower.Device",
     ).ok()?;
 
-    let is_present: bool = true; // dev.get_property("IsPresent").ok()?;
+    let is_present: bool = dev.get_property("IsPresent").ok()?;
     let power_supply: bool = dev.get_property("PowerSupply").ok()?;
     let dev_type: u32 = dev.get_property("Type").ok()?;
 
@@ -903,6 +905,17 @@ fn read_upower_device(conn: &Connection, path: &OwnedObjectPath) -> Option<Batte
     let address: String = dev.get_property("NativePath").ok()?;
     let is_bluetooth = address.contains("bluez");
     dbg_println!("Upower dev type: {:?}, present: {is_present}, power_supply: {power_supply}, is_bluetooth: {is_bluetooth}, address: {address}", UPowerDeviceKind::from(dev_type));
+
+    if is_bluetooth {
+        match bluetooth_device_is_connected(conn, &address) {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(error) => {
+                eprintln!("Could not check Bluetooth connection for {address}: {error}");
+                return None;
+            }
+        }
+    }
 
     let percentage: f64 = dev.get_property("Percentage").ok()?;
     let model: String = dev.get_property("Model").unwrap_or_else(|_| "Unknown".into());
@@ -918,6 +931,57 @@ fn read_upower_device(conn: &Connection, path: &OwnedObjectPath) -> Option<Batte
         is_bluetooth,
         warn
     })
+}
+
+fn bluetooth_device_is_connected(conn: &Connection, native_path: &str) -> Result<bool, String> {
+    let address = bluetooth_address_from_native_path(native_path)
+        .ok_or_else(|| format!("could not extract a Bluetooth address from {native_path}"))?;
+    let manager = ObjectManagerProxy::new(conn, "org.bluez", "/")
+        .map_err(|error| error.to_string())?;
+    let objects = manager
+        .get_managed_objects()
+        .map_err(|error| error.to_string())?;
+
+    for (path, interfaces) in objects {
+        if !interfaces.contains_key("org.bluez.Device1") {
+            continue;
+        }
+
+        let device = Proxy::new(conn, "org.bluez", path, "org.bluez.Device1")
+            .map_err(|error| error.to_string())?;
+        let device_address: String = device
+            .get_property("Address")
+            .map_err(|error| error.to_string())?;
+
+        if device_address.eq_ignore_ascii_case(&address) {
+            return device
+                .get_property("Connected")
+                .map_err(|error| error.to_string());
+        }
+    }
+
+    Ok(false)
+}
+
+fn bluetooth_address_from_native_path(native_path: &str) -> Option<String> {
+    let address_parts: Vec<_> = native_path
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .collect();
+
+    address_parts
+        .windows(6)
+        .find(|parts| {
+            parts.iter().all(|part| {
+                part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        })
+        .map(|parts| {
+            parts
+                .iter()
+                .map(|part| part.to_ascii_uppercase())
+                .collect::<Vec<_>>()
+                .join(":")
+        })
 }
 
 
