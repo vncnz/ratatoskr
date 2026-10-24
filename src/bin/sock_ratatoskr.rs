@@ -233,7 +233,7 @@ struct Args {
     //#[arg(short, long, default_value_t = 1)]
     //count: u8,
 
-    #[arg(short = 'V', long, help = "Print version")]
+    #[arg(short = 'v', long, help = "Print version")]
     version: bool,
 }
 
