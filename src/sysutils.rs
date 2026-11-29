@@ -658,7 +658,7 @@ fn read_headphones() -> Option<i8> {
     let s = String::from_utf8_lossy(&out.stdout);
 
     let plugged = s.lines().any(|l| {
-        l.contains("Active Port") && l.contains("headphones")
+        l.contains("Active Port") && (l.contains("headphones") || l.contains("headset"))
     });
 
     Some(if plugged { 1 } else { 0 })
