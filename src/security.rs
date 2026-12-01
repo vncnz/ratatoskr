@@ -1,9 +1,14 @@
-use std::process::{Command, Stdio};
-use std::io::BufReader;
-use std::sync::mpsc::Sender;
-use serde_json::Value;
 use std::collections::HashMap;
-use colored::Colorize;
+use std::ffi::CString;
+use std::fs;
+use std::io::{BufReader, ErrorKind};
+use std::os::fd::RawFd;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Sender};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::Value;
 
 use crate::utils::log_to_file;
 
@@ -14,19 +19,27 @@ pub struct MicCameraStatus {
 }
 
 pub fn start_pw_monitor(tx: Sender<MicCameraStatus>) -> Result<(), Box<dyn std::error::Error>> {
-    std::thread::spawn(move || {
-        let mut child = Command::new("pw-dump")
+    thread::spawn(move || {
+        let mut child = match Command::new("pw-dump")
             .arg("--monitor")
             .stdout(Stdio::piped())
             .spawn()
-            .expect("Failed to start pw-dump. Ensure pipewire-tools is installed.");
+        {
+            Ok(child) => child,
+            Err(error) => {
+                log_to_file(format!("PipeWire monitor unavailable: {error}"));
+                return;
+            }
+        };
 
-        let stdout = child.stdout.take().unwrap();
+        let Some(stdout) = child.stdout.take() else {
+            log_to_file("PipeWire monitor did not expose stdout".to_string());
+            return;
+        };
+
         let reader = BufReader::new(stdout);
-        
         let stream = serde_json::Deserializer::from_reader(reader).into_iter::<Value>();
 
-        // We use HashMaps to track unique Node IDs so we can add/remove accurately
         let mut active_mics: HashMap<u64, String> = HashMap::new();
         let mut active_cameras: HashMap<u64, String> = HashMap::new();
 
@@ -39,186 +52,374 @@ pub fn start_pw_monitor(tx: Sender<MicCameraStatus>) -> Result<(), Box<dyn std::
                     let info = &node["info"];
 
                     if info.is_null() {
-                        if active_mics.remove(&id).is_some() { changed = true; }
-                        if active_cameras.remove(&id).is_some() { changed = true; }
+                        if active_mics.remove(&id).is_some() {
+                            changed = true;
+                        }
+                        if active_cameras.remove(&id).is_some() {
+                            changed = true;
+                        }
                         continue;
                     }
 
                     let props = &info["props"];
                     let state = info["state"].as_str().unwrap_or("");
                     let media_class = props["media.class"].as_str().unwrap_or("");
-                    let app_name = props["application.name"].as_str()
+                    let app_name = props["application.name"]
+                        .as_str()
                         .unwrap_or("Unknown App")
                         .to_string();
 
                     let is_mic = media_class.contains("Stream/Input/Audio");
                     let is_cam = media_class.contains("Stream/Input/Video");
 
-                    if is_mic || is_cam {
-                        if state == "running" {
-                            if is_mic { active_mics.insert(id, app_name); changed = true; }
-                            else if is_cam { active_cameras.insert(id, app_name); changed = true; }
-                        } else {
-                            // If state is suspended or idle, remove from active list
-                            if active_mics.remove(&id).is_some() { changed = true; }
-                            if active_cameras.remove(&id).is_some() { changed = true; }
+                    if state == "running" {
+                        if is_mic {
+                            if active_mics.insert(id, app_name.clone()).is_none()
+                                || active_mics.get(&id) != Some(&app_name)
+                            {
+                                changed = true;
+                            }
+                        } else if is_cam {
+                            if active_cameras.insert(id, app_name.clone()).is_none()
+                                || active_cameras.get(&id) != Some(&app_name)
+                            {
+                                changed = true;
+                            }
+                        }
+                    } else {
+                        if active_mics.remove(&id).is_some() {
+                            changed = true;
+                        }
+                        if active_cameras.remove(&id).is_some() {
+                            changed = true;
                         }
                     }
                 }
 
                 if changed {
-                    // Create the status snapshot from our HashMaps
-                    let current_status = MicCameraStatus {
-                        mic_active: active_mics.values().cloned().collect(),
-                        camera_active: active_cameras.values().cloned().collect(),
+                    let mut mic_active: Vec<String> = active_mics.values().cloned().collect();
+                    let mut camera_active: Vec<String> = active_cameras.values().cloned().collect();
+                    mic_active.sort();
+                    mic_active.dedup();
+                    camera_active.sort();
+                    camera_active.dedup();
+
+                    let status = MicCameraStatus {
+                        mic_active,
+                        camera_active,
                     };
-                    log_to_file(format!("{:?}", current_status));
-                    
-                    // We send a CLONE so the loop can keep its own maps for the next update
-                    let _ = tx.send(current_status);
+                    log_to_file(format!("{status:?}"));
+                    let _ = tx.send(status);
                 }
             }
         }
+
+        let _ = child.wait();
     });
+
     Ok(())
 }
 
-
-
-
-// Camera in use detection by checking /proc for processes with open file descriptors to /dev/video* devices.
-// This is a more direct method that doesn't rely on PipeWire, but it may not catch all cases (e.g., if a process has the camera open but isn't actively using it).
-// Pipewire can manage cameras, but several systems and applications might access the camera directly, so this method can serve as a complementary check to ensure we catch all active camera usage.
-
-use std::fs;
-
-/* pub fn is_camera_in_use() -> bool {
-    // Webcams are usually /dev/video0, video2, etc.
-    let camera_devices = ["/dev/video0", "/dev/video1", "/dev/video2", "/dev/video4"];
-    
-    // 1. Get a list of all process IDs from /proc
-    let proc_dir = match fs::read_dir("/proc") {
-        Ok(dir) => dir,
-        Err(_) => return false,
+/// Starts a kernel-event-based monitor for device access.
+///
+/// `fanotify` reports actual opens and closes of `/dev/snd/*` and `/dev/video*`.
+/// It requires CAP_SYS_ADMIN (typically unavailable to an unprivileged desktop app).
+/// When unavailable, the monitor falls back to short-interval procfs inspection.
+fn start_fanotify_monitor(tx: Sender<MicCameraStatus>) -> Result<(), Box<dyn std::error::Error>> {
+    let fanotify_fd = unsafe {
+        libc::fanotify_init(
+            (libc::FAN_CLOEXEC | libc::FAN_CLASS_NOTIF | libc::FAN_UNLIMITED_QUEUE | libc::FAN_UNLIMITED_MARKS) as libc::c_uint,
+            (libc::O_RDONLY | libc::O_LARGEFILE | libc::O_CLOEXEC) as libc::c_uint,
+        )
     };
 
-    for entry in proc_dir.flatten() {
-        let name = entry.file_name();
-        let s_name = name.to_string_lossy();
-        
-        // Skip non-process directories
-        if !s_name.chars().all(|c| c.is_numeric()) {
-            continue;
+    if fanotify_fd < 0 {
+        return Err(Box::new(std::io::Error::last_os_error()));
+    }
+
+    let dev = CString::new("/dev")?;
+    let mask = libc::FAN_OPEN | libc::FAN_CLOSE;
+    let mark_result = unsafe {
+        libc::fanotify_mark(
+            fanotify_fd,
+            (libc::FAN_MARK_ADD | libc::FAN_MARK_MOUNT) as libc::c_uint,
+            mask,
+            libc::AT_FDCWD,
+            dev.as_ptr(),
+        )
+    };
+
+    if mark_result < 0 {
+        unsafe { libc::close(fanotify_fd) };
+        return Err(Box::new(std::io::Error::last_os_error()));
+    }
+
+    thread::spawn(move || {
+        fanotify_event_loop(fanotify_fd, tx);
+        unsafe { libc::close(fanotify_fd) };
+    });
+
+    Ok(())
+}
+
+fn fanotify_event_loop(fanotify_fd: RawFd, tx: Sender<MicCameraStatus>) {
+    let mut mic_pids: HashMap<u32, usize> = HashMap::new();
+    let mut camera_pids: HashMap<u32, usize> = HashMap::new();
+
+    // Seed state for devices already opened before the monitor started.
+    scan_existing_device_fds(&mut mic_pids, &mut camera_pids);
+    send_fanotify_status(&tx, &mic_pids, &camera_pids);
+
+    let mut buffer = vec![0u8; 65536];
+
+    loop {
+        let bytes_read = unsafe { libc::read(fanotify_fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+        if bytes_read < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            if error.kind() == ErrorKind::WouldBlock {
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            log_to_file(format!("fanotify read failed: {error}"));
+            break;
+        }
+        if bytes_read == 0 {
+            break;
         }
 
-        // 2. Check the File Descriptors (fd) for this process
-        let fd_path = format!("/proc/{}/fd", s_name);
-        if let Ok(fds) = fs::read_dir(fd_path) {
-            for fd in fds.flatten() {
-                // 3. See where the symlink points
-                if let Ok(target) = fs::read_link(fd.path()) {
-                    let target_str = target.to_string_lossy();
-                    for dev in &camera_devices {
-                        if target_str == *dev {
-                          eprintln!("Camera {} in use by PID {}: {}", dev, s_name, target_str);
-                            return true; // Found a match!
-                        }
-                    }
+        let mut offset = 0usize;
+        let bytes_read = bytes_read as usize;
+
+        while offset + std::mem::size_of::<libc::fanotify_event_metadata>() <= bytes_read {
+            let metadata_ptr = unsafe {
+                buffer.as_ptr().add(offset).cast::<libc::fanotify_event_metadata>()
+            };
+            let metadata = unsafe { std::ptr::read_unaligned(metadata_ptr) };
+
+            let event_len = metadata.event_len as usize;
+            if event_len < std::mem::size_of::<libc::fanotify_event_metadata>()
+                || offset + event_len > bytes_read
+            {
+                break;
+            }
+
+            let target = if metadata.fd >= 0 {
+                fs::read_link(format!("/proc/self/fd/{}", metadata.fd))
+                    .ok()
+                    .map(|path| path.to_string_lossy().into_owned())
+            } else {
+                None
+            };
+
+            let pid = metadata.pid as u32;
+            if pid == 0 {
+                if metadata.fd >= 0 {
+                    unsafe { libc::close(metadata.fd) };
                 }
+                offset += event_len;
+                continue;
+            }
+
+            let is_capture = target.as_deref().is_some_and(|path| {
+                path.starts_with("/dev/snd/pcm") && path.ends_with('c')
+            });
+            let is_camera = target.as_deref().is_some_and(|path| path.starts_with("/dev/video"));
+
+            if metadata.mask & libc::FAN_OPEN != 0 {
+                if is_capture {
+                    *mic_pids.entry(pid).or_insert(0) += 1;
+                }
+                if is_camera {
+                    *camera_pids.entry(pid).or_insert(0) += 1;
+                }
+            } else if metadata.mask & libc::FAN_CLOSE != 0 {
+                if is_capture {
+                    decrement_count(&mut mic_pids, pid);
+                }
+                if is_camera {
+                    decrement_count(&mut camera_pids, pid);
+                }
+            }
+
+            if metadata.fd >= 0 {
+                unsafe { libc::close(metadata.fd) };
+            }
+            offset += event_len;
+
+            send_fanotify_status(&tx, &mic_pids, &camera_pids);
+        }
+    }
+}
+
+fn decrement_count(map: &mut HashMap<u32, usize>, pid: u32) {
+    if let Some(count) = map.get_mut(&pid) {
+        if *count <= 1 {
+            map.remove(&pid);
+        } else {
+            *count -= 1;
+        }
+    }
+}
+
+fn send_fanotify_status(
+    tx: &Sender<MicCameraStatus>,
+    mic_pids: &HashMap<u32, usize>,
+    camera_pids: &HashMap<u32, usize>,
+) {
+    let mut mic_active: Vec<String> = mic_pids
+        .keys()
+        .map(|pid| get_process_name(*pid))
+        .collect();
+    let mut camera_active: Vec<String> = camera_pids
+        .keys()
+        .map(|pid| get_process_name(*pid))
+        .collect();
+
+    mic_active.sort();
+    mic_active.dedup();
+    camera_active.sort();
+    camera_active.dedup();
+
+    let _ = tx.send(MicCameraStatus {
+        mic_active,
+        camera_active,
+    });
+}
+
+fn scan_existing_device_fds(
+    mic_pids: &mut HashMap<u32, usize>,
+    camera_pids: &mut HashMap<u32, usize>,
+) {
+    let Ok(proc_entries) = fs::read_dir("/proc") else {
+        return;
+    };
+
+    for proc_entry in proc_entries.flatten() {
+        let pid_text = proc_entry.file_name().to_string_lossy().into_owned();
+        if !pid_text.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(pid) = pid_text.parse::<u32>() else {
+            continue;
+        };
+
+        let fd_dir = format!("/proc/{pid}/fd");
+        let Ok(fds) = fs::read_dir(fd_dir) else {
+            continue;
+        };
+
+        for fd in fds.flatten() {
+            let Ok(target) = fs::read_link(fd.path()) else {
+                continue;
+            };
+            let target = target.to_string_lossy();
+
+            if target.starts_with("/dev/snd/pcm") && target.ends_with('c') {
+                *mic_pids.entry(pid).or_insert(0) += 1;
+            }
+            if target.starts_with("/dev/video") {
+                *camera_pids.entry(pid).or_insert(0) += 1;
             }
         }
     }
-    false
-} */
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-// NEW SYSTEM
-
-use std::collections::{/*HashMap, */HashSet};
-// use std::fs;
-// use std::process::Command;
-use std::sync::mpsc::{self/*, Sender*/};
-use std::time::Duration;
-use glob::glob;
+}
 
 pub fn start_security_monitor(tx: Sender<MicCameraStatus>) -> Result<(), Box<dyn std::error::Error>> {
-    // Internal channel to get data from the PipeWire event thread
     let (pw_tx, pw_rx) = mpsc::channel::<MicCameraStatus>();
-    
-    // 1. Launch the PipeWire Event Listener (Reactive)
-    // This is the logic we refined earlier using pw-dump --monitor
+    let (fan_tx, fan_rx) = mpsc::channel::<MicCameraStatus>();
+
     let _ = start_pw_monitor(pw_tx);
 
-    // 2. Launch the Hardware Polling Thread (Proactive Security)
-    std::thread::spawn(move || {
+    match start_fanotify_monitor(fan_tx.clone()) {
+        Ok(()) => {}
+        Err(error) => {
+            log_to_file(format!("fanotify unavailable; using procfs fallback: {error}"));
+            start_procfs_fallback(fan_tx);
+        }
+    }
+
+    thread::spawn(move || {
+        let mut pw_context = MicCameraStatus {
+            mic_active: Vec::new(),
+            camera_active: Vec::new(),
+        };
+        let mut fan_context = MicCameraStatus {
+            mic_active: Vec::new(),
+            camera_active: Vec::new(),
+        };
         let mut last_sent_status: Option<MicCameraStatus> = None;
-        let mut pw_context = MicCameraStatus { mic_active: vec![], camera_active: vec![] };
-        let mut trusted_pids = HashSet::new();
 
         loop {
-            // Update metadata from PipeWire if available (non-blocking)
             while let Ok(update) = pw_rx.try_recv() {
                 pw_context = update;
             }
+            while let Ok(update) = fan_rx.try_recv() {
+                fan_context = update;
+            }
 
-            let mut current_status = MicCameraStatus {
-                mic_active: Vec::new(),
-                camera_active: Vec::new(),
-            };
-
-            // --- PART A: ABSOLUTE MIC TRUTH (/proc/asound) ---
-            // Check if any hardware capture device is physically RUNNING
-            let mut hw_mic_active = false;
-            if let Ok(paths) = glob("/proc/asound/card*/pcm*c/sub*/status") {
-                for path in paths.flatten() {
-                    if let Ok(content) = fs::read_to_string(path) {
-                        if content.contains("state: RUNNING") {
-                            hw_mic_active = true;
-                            break;
-                        }
-                    }
+            let mut mic_active = Vec::new();
+            for name in &fan_context.mic_active {
+                let lower = name.to_lowercase();
+                if lower == "pipewire" || lower == "wireplumber" {
+                    mic_active.extend(pw_context.mic_active.clone());
+                } else {
+                    mic_active.push(format!("{name} (ALSA Bypass)"));
                 }
             }
 
-            // --- PART B: PROCESS SCAN (/proc/[pid]/fd) ---
-            let mut direct_mic_pids = Vec::new();
-            let mut direct_cam_pids = Vec::new();
+            mic_active.sort();
+            mic_active.dedup();
+            let mut camera_active = fan_context.camera_active.clone();
+            camera_active.sort();
+            camera_active.dedup();
+
+            let current_status = MicCameraStatus {
+                mic_active,
+                camera_active,
+            };
+
+            if Some(&current_status) != last_sent_status.as_ref() {
+                let _ = tx.send(current_status.clone());
+                last_sent_status = Some(current_status);
+            }
+
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+
+    Ok(())
+}
+
+fn start_procfs_fallback(tx: Sender<MicCameraStatus>) {
+    thread::spawn(move || {
+        let mut last_sent_status: Option<MicCameraStatus> = None;
+
+        loop {
+            let mut mic_pids = Vec::new();
+            let mut camera_pids = Vec::new();
 
             if let Ok(entries) = fs::read_dir("/proc") {
                 for entry in entries.flatten() {
-                    let pid_str = entry.file_name().to_string_lossy().into_owned();
-                    if !pid_str.chars().all(|c| c.is_numeric()) { continue; }
-                    
-                    let pid: u32 = pid_str.parse().unwrap_or(0);
-                    let fd_path = format!("/proc/{}/fd", pid_str);
+                    let pid_text = entry.file_name().to_string_lossy().into_owned();
+                    if !pid_text.bytes().all(|byte| byte.is_ascii_digit()) {
+                        continue;
+                    }
+                    let Ok(pid) = pid_text.parse::<u32>() else {
+                        continue;
+                    };
 
-                    if let Ok(fds) = fs::read_dir(fd_path) {
+                    if let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) {
                         for fd in fds.flatten() {
                             if let Ok(target) = fs::read_link(fd.path()) {
-                                let target_str = target.to_string_lossy();
-                                
-                                // Check for Camera hardware
-                                if target_str.contains("/dev/video") {
-                                    direct_cam_pids.push(pid);
+                                let target = target.to_string_lossy();
+                                if target.starts_with("/dev/video") {
+                                    camera_pids.push(pid);
                                 }
-                                // Check for ALSA Audio hardware
-                                if target_str.contains("/dev/snd/pcm") && target_str.ends_with('c') {
-                                    direct_mic_pids.push(pid);
+                                if target.starts_with("/dev/snd/pcm") && target.ends_with('c') {
+                                    mic_pids.push(pid);
                                 }
                             }
                         }
@@ -226,57 +427,63 @@ pub fn start_security_monitor(tx: Sender<MicCameraStatus>) -> Result<(), Box<dyn
                 }
             }
 
-            // --- PART C: ATTRIBUTION & SECURITY LOGIC ---
-            
-            // Resolve Camera
-            for pid in direct_cam_pids {
-                let name = get_process_name(pid, &mut trusted_pids);
-                current_status.camera_active.push(name);
-            }
+            mic_pids.sort_unstable();
+            mic_pids.dedup();
+            camera_pids.sort_unstable();
+            camera_pids.dedup();
 
-            // Resolve Mic: If HW is running but no one owns the FD, it's a ghost/rootkit
-            if hw_mic_active && direct_mic_pids.is_empty() {
-                current_status.mic_active.push("Kernel-level/Hidden Recorder!".to_string());
-            } else {
-                for pid in direct_mic_pids {
-                    let name = get_process_name(pid, &mut trusted_pids);
-                    // If it's a known sound server, use PipeWire's rich metadata
-                    if name == "pipewire" || name == "wireplumber" {
-                        current_status.mic_active.extend(pw_context.mic_active.clone());
+            let mut mic_active: Vec<String> = mic_pids
+                .into_iter()
+                .map(|pid| {
+                    let name = get_process_name(pid);
+                    if name.to_lowercase() == "pipewire" || name.to_lowercase() == "wireplumber" {
+                        name
                     } else {
-                        current_status.mic_active.push(format!("{} (ALSA Bypass)", name));
+                        format!("{name} (ALSA Bypass)")
                     }
-                }
-            }
+                })
+                .collect();
+            let mut camera_active: Vec<String> = camera_pids
+                .into_iter()
+                .map(get_process_name)
+                .collect();
 
-            // Clean duplicates (e.g. multiple FDs from same process)
-            current_status.mic_active.sort();
-            current_status.mic_active.dedup();
-            current_status.camera_active.sort();
-            current_status.camera_active.dedup();
+            mic_active.sort();
+            mic_active.dedup();
+            camera_active.sort();
+            camera_active.dedup();
 
-            // Only notify if state changed
-            // eprintln!("{} {:?} {:?} {}", "Sending pipewire?".yellow(), current_status, last_sent_status, Some(&current_status) != last_sent_status.as_ref());
+            let current_status = MicCameraStatus {
+                mic_active,
+                camera_active,
+            };
+
             if Some(&current_status) != last_sent_status.as_ref() {
-                // if last_sent_status.is_some() || current_status.mic_active.is_empty() == false || current_status.camera_active.is_empty() == false { // avoid first event if useless
-                    let _ = tx.send(current_status.clone());
-                // }
+                let _ = tx.send(current_status.clone());
                 last_sent_status = Some(current_status);
             }
 
-            std::thread::sleep(Duration::from_secs(2));
+            thread::sleep(Duration::from_secs(2));
         }
     });
-
-    Ok(())
 }
 
-fn get_process_name(pid: u32, trusted: &mut HashSet<u32>) -> String {
-    if trusted.contains(&pid) {
-        // We know these PIDs are system services, return a placeholder to save IO
-        // but in a real app, you might want the actual comm name once.
+fn get_process_name(pid: u32) -> String {
+    if let Ok(name) = fs::read_to_string(format!("/proc/{pid}/comm")) {
+        let name = name.trim();
+        if !name.is_empty() {
+            return name.to_string();
+        }
     }
-    fs::read_to_string(format!("/proc/{}/comm", pid))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| format!("PID {}", pid))
+
+    if let Ok(path) = fs::read_link(format!("/proc/{pid}/exe")) {
+        if let Some(name) = path.file_name() {
+            return name
+                .to_string_lossy()
+                .trim_end_matches(" (deleted)")
+                .to_string();
+        }
+    }
+
+    format!("PID {pid}")
 }
