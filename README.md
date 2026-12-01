@@ -17,11 +17,11 @@ The aim of this project is to collect some metrics and supply them to other proc
 
 The project contains now two variants of Ratatoskr: legacy-ratatoskr and ratatoskr
 
-## legacy-ratatoskr (deprecated)
+## legacy-ratatoskr (removed)
 
 It's the legacy version of Ratatoskr, who writes all information in the file /tmp/ratatoskr.json
 
-## ratatoskr (ex sock-ratatoskr)
+## ratatoskr
 
 It's the new version of Ratatoskr, who sends data through a socket located in /tmp/ratatoskr.sock (but can write a JSON too, in /tmp/ratatoskr.json).
 
@@ -116,6 +116,14 @@ let overall_factor = ((0.5 * incrementing_factor as f64) + 1.0 * absolute_factor
 ### JSON output
 
 If you set true as write_json, ratatoskr will write to disk /tmp/ratatoskr.json every 500 milliseconds, like legacy-ratatoskr was doing in the past. Socket sending will be always active, if a process is listening to.
+
+## Security and device monitoring
+
+Ratatoskr can report processes currently accessing microphone and camera devices. It combines PipeWire metadata with kernel-level device event monitoring, so applications using PipeWire or PulseAudio/PipeWire compatibility can be identified by name, while direct ALSA or device access is detected as a bypass. When privileged `fanotify` monitoring is unavailable, it falls back to procfs device and process inspection.
+
+## Countdown
+
+Ratatoskr includes a countdown timer that can count down from a duration or count up from zero. Send a command through the control socket, for example `timer 10m30s`, `timer 45s`, or `timer up`. Use `timer p` and `timer r` to pause and resume it, or `timer off` to stop it. Countdown state is published with system updates over the configured socket and JSON output.
 
 ## Tips
 
