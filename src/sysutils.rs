@@ -1,4 +1,4 @@
-use std::{process::Command};
+use std::{eprintln, process::Command};
 
 use sysinfo::{Disks, System};
 use chrono::Utc;
@@ -558,8 +558,7 @@ pub fn spawn_volume_listener(tx: Sender<VolumeStats>) {
         let reader = BufReader::new(stdout);
 
         for line in reader.lines().flatten() {
-            // filtro eventi inutili
-            if !line.contains("sink") && !line.contains("server") {
+            if !line.contains("sink") && !line.contains("server") && !line.contains("card") {
                 continue;
             }
 
@@ -573,7 +572,7 @@ pub fn spawn_volume_listener(tx: Sender<VolumeStats>) {
 fn read_volume_obj() -> Option<VolumeStats> {
     // eprint!("Reading volume");
     let config: &Config = Config::global();
-    let volume = read_volume()?;
+    let (volume, muted) = read_volume()?;
     let headphones = read_headphones()?;
 
     let warn = if volume == 0 {
@@ -586,7 +585,8 @@ fn read_volume_obj() -> Option<VolumeStats> {
     };
 
     Some(VolumeStats {
-        value: volume,
+        value: if muted { 0 } else { volume },
+        muted,
         icon: "".to_string(),
         color: "".to_string(),
         clazz: "".to_string(),
@@ -595,28 +595,44 @@ fn read_volume_obj() -> Option<VolumeStats> {
     })
 }
 
-fn read_volume() -> Option<i64> {
+fn read_volume() -> Option<(i64, bool)> {
     let out_mute = Command::new("pactl")
         .args(["get-sink-mute", "@DEFAULT_SINK@"])
         .output()
         .ok()?;
+    if !out_mute.status.success() {
+        return None;
+    }
     let s_mute = String::from_utf8_lossy(&out_mute.stdout);
-    let muted = s_mute.split_whitespace().find(|w| w.ends_with("yes")).is_some();
-
+    let muted = parse_mute_status(&s_mute)?;
     if muted {
-        Some(0)
-    } else {
-        let out = Command::new("pactl")
-            .args(["get-sink-volume", "@DEFAULT_SINK@"])
-            .output()
-            .ok()?;
+        return Some((0, true));
+    }
 
-        let s = String::from_utf8_lossy(&out.stdout);
+    let out = Command::new("pactl")
+        .args(["get-sink-volume", "@DEFAULT_SINK@"])
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    let volume = s
+        .split_whitespace()
+        .find(|word| word.ends_with('%'))
+        .and_then(|word| word.trim_end_matches('%').parse::<i64>().ok())?;
 
-        // estrai percentuale (prima che ti chieda: sì, pactl è un parser testuale dell’inferno)
-        s.split_whitespace()
-            .find(|w| w.ends_with('%'))
-            .and_then(|w| w.trim_end_matches('%').parse::<i64>().ok())
+    Some((volume, muted))
+}
+
+fn parse_mute_status(output: &str) -> Option<bool> {
+    let (_, value) = output
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(key, _)| key.trim().eq_ignore_ascii_case("mute"))?;
+
+    let value = value.split_whitespace().next()?;
+    match value.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase().as_str() {
+        "yes" | "true" | "1" => Some(true),
+        "no" | "false" | "0" => Some(false),
+        _ => None,
     }
 }
 
@@ -627,12 +643,74 @@ fn read_headphones() -> Option<i8> {
         .ok()?;
 
     let s = String::from_utf8_lossy(&out.stdout);
+    Some(headphones_from_sink_list(&s))
+}
 
-    let plugged = s.lines().any(|l| {
-        l.contains("Active Port") && (l.contains("headphones") || l.contains("headset"))
-    });
+fn headphones_from_sink_list(sinks: &str) -> i8 {
+    let mut headphone_port_available = false;
 
-    Some(if plugged { 1 } else { 0 })
+    for line in sinks.lines() {
+        let line = line.to_ascii_lowercase();
+        if !line.contains("headphone") && !line.contains("headset") {
+            continue;
+        }
+
+        if line.contains("active port:") {
+            return 1;
+        }
+
+        if let Some((_, availability)) = line.rsplit_once("availability") {
+            let availability = availability.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+            if availability.starts_with("yes") || availability.starts_with("available") {
+                headphone_port_available = true;
+            }
+        }
+    }
+
+    i8::from(headphone_port_available)
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::{headphones_from_sink_list, parse_mute_status};
+
+    #[test]
+    fn parses_pactl_mute_status() {
+        assert_eq!(parse_mute_status("Mute: yes\n"), Some(true));
+        assert_eq!(parse_mute_status("Mute: no\n"), Some(false));
+    }
+
+    #[test]
+    fn parses_mute_status_case_insensitively_and_with_boolean_values() {
+        assert_eq!(parse_mute_status("mute: TRUE (muted)\n"), Some(true));
+        assert_eq!(parse_mute_status("MUTE: 0\n"), Some(false));
+    }
+
+    #[test]
+    fn rejects_unrecognized_mute_status() {
+        assert_eq!(parse_mute_status("Mute: unknown\n"), None);
+        assert_eq!(parse_mute_status("Volume: 50%\n"), None);
+    }
+
+    #[test]
+    fn detects_active_headphone_port() {
+        let sinks = "Active Port: analog-output-headphones";
+        assert_eq!(headphones_from_sink_list(sinks), 1);
+    }
+
+    #[test]
+    fn detects_available_headphone_port_when_not_active() {
+        let sinks = "analog-output-headphones: Headphones (availability: yes)\n\
+                     Active Port: analog-output-speaker";
+        assert_eq!(headphones_from_sink_list(sinks), 1);
+    }
+
+    #[test]
+    fn ignores_unavailable_headphone_port() {
+        let sinks = "analog-output-headphones: Headphones (availability: no)\n\
+                     Active Port: analog-output-speaker";
+        assert_eq!(headphones_from_sink_list(sinks), 0);
+    }
 }
 
 // Bluetooth

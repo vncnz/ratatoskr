@@ -1,4 +1,4 @@
-use std::panic;
+use std::{eprintln, panic};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -60,6 +60,13 @@ pub fn run() {
 
     let (volume_tx, volume_rx) = std::sync::mpsc::channel();
     spawn_volume_listener(volume_tx);
+    let volume_stats = Arc::clone(&stats);
+    let volume_socket = socket.clone();
+    thread::spawn(move || {
+        for volume in volume_rx {
+            apply_event(&volume_stats, &volume_socket, ResourceUpdate::Volume(volume));
+        }
+    });
 
     let (upower_tx, upower_rx) = std::sync::mpsc::channel();
     spawn_upower_listener(upower_tx);
@@ -83,10 +90,6 @@ pub fn run() {
         if let Ok(mut state) = stats.lock() {
             state.written_at = get_unix_time();
             state.metronome = !state.metronome;
-        }
-
-        while let Ok(volume) = volume_rx.try_recv() {
-            apply_event(&stats, &socket, ResourceUpdate::Volume(volume));
         }
 
         while let Ok(upower) = upower_rx.try_recv() {

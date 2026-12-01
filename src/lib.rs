@@ -93,9 +93,10 @@ pub struct AvgLoadStats {
     pub color: String,
 }
 
-#[derive(Default, Clone, Serialize)]
+#[derive(Default, Clone, Serialize, Debug)]
 pub struct VolumeStats {
     pub value: i64,
+    pub muted: bool,
     pub icon: String, // legacy
     pub color: String, // legacy
     pub clazz: String, // legacy
