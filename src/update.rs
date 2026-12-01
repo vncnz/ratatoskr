@@ -4,6 +4,7 @@ use serde_json::Value;
 use crate::{
     AvgLoadStats, BatteryStats, DiskStats, EmbeddedDisplayStats, NetworkStats, RamStats,
     SystemStats, TempStats, UPowerStats, VolumeStats, WeatherStats, CountdownStats,
+    security::MicCameraStatus,
 };
 
 #[derive(Clone)]
@@ -19,6 +20,7 @@ pub enum ResourceUpdate {
     Display(EmbeddedDisplayStats),
     Upower(UPowerStats),
     Countdown(CountdownStats),
+    Pipewire(MicCameraStatus),
     Custom { resource: String, warning: f64, icon: Option<String>, data: Value },
 }
 
@@ -36,6 +38,7 @@ impl ResourceUpdate {
             Self::Display(_) => "display",
             Self::Upower(_) => "bt-batteries",
             Self::Countdown(_) => "countdown",
+            Self::Pipewire(_) => "pipewire",
             Self::Custom { resource, .. } => resource,
         }
     }
@@ -53,6 +56,7 @@ impl ResourceUpdate {
             Self::Display(value) => stats.display = Some(clone_resource(value)),
             Self::Upower(value) => stats.bluetooth_batteries = Some(clone_resource(value)),
             Self::Countdown(value) => stats.countdown = if value.active { Some(clone_resource(value)) } else { None },
+            Self::Pipewire(value) => stats.pipewire = Some(clone_resource(value)),
             Self::Custom { .. } => {}
         }
     }
@@ -70,6 +74,7 @@ impl ResourceUpdate {
         if let Some(value) = &stats.display { updates.push(ResourceUpdate::Display(clone_resource(value))); }
         if let Some(value) = &stats.bluetooth_batteries { updates.push(ResourceUpdate::Upower(clone_resource(value))); }
         if let Some(value) = &stats.countdown { updates.push(ResourceUpdate::Countdown(clone_resource(value))); }
+        if let Some(value) = &stats.pipewire { updates.push(ResourceUpdate::Pipewire(clone_resource(value))); }
         updates
     }
 
@@ -86,6 +91,10 @@ impl ResourceUpdate {
             Self::Display(value) => socket_fields(value),
             Self::Upower(value) => socket_fields(value),
             Self::Countdown(value) => socket_fields(value),
+            Self::Pipewire(value) => {
+                let warning = if value.mic_active.is_empty() && value.camera_active.is_empty() { 0.0 } else { 1.0 };
+                (warning, String::new(), serde_json::to_value(value).unwrap_or(Value::Null))
+            }
             Self::Custom { warning, icon, data, .. } => (*warning, icon.clone().unwrap_or_default(), data.clone()),
         };
 

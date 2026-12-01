@@ -17,10 +17,10 @@ use std::io::Write;
 use ratatoskr::config::Config;
 
 fn send_burst (s: &SystemStats, tx: mpsc::Sender<String>) {
-    println!("About to send burst");
+    println!("{}", "About to send burst".red());
 
     // Sending only resources with a pooling time longer than 1s
-    let fields: [(&str, serde_json::Value); 10] = [
+    let fields: [(&str, serde_json::Value); 12] = [
         ("ram", serde_json::json!(s.ram)),
         ("disk", serde_json::json!(s.disk)),
         ("temperature", serde_json::json!(s.temperature)),
@@ -30,14 +30,18 @@ fn send_burst (s: &SystemStats, tx: mpsc::Sender<String>) {
         ("battery", serde_json::json!(s.battery)),
         ("network", serde_json::json!(s.network)),
         ("display", serde_json::json!(s.display)),
-        ("bt-batteries", serde_json::json!(s.bluetooth_batteries))
-
+        ("bt-batteries", serde_json::json!(s.bluetooth_batteries)),
+        ("countdown", serde_json::json!(s.countdown)),
+        ("pipewire", serde_json::json!(s.pipewire))
     ];
 
     // send("burst start".to_string(), value::Value::Null, Some(tx.clone()));
 
     // println!("{:?}", fields);
     for (key, value) in fields {
+        if value.is_null() {
+            continue;
+        }
         // println!("Burst - sending {}", key);
         // println!("sending {key}");
         let _ = send(key.to_string(), value, Some(tx.clone()));
@@ -110,7 +114,12 @@ fn send (name: String, value: serde_json::Value, tx: Option<mpsc::Sender<String>
     match tx {
         Some(ttx) => {
             let json_val = serde_json::to_value(&value).unwrap_or_default();
-            let warn = json_val.get("warn").and_then(|v| v.as_f64()).unwrap_or(1.0);
+            let mut warn = json_val.get("warn").and_then(|v| v.as_f64()).unwrap_or(1.0);
+            if name == "pipewire" {
+                let mic_empty = json_val.get("mic_active").and_then(|v| v.as_array()).is_none_or(|v| v.is_empty());
+                let camera_empty = json_val.get("camera_active").and_then(|v| v.as_array()).is_none_or(|v| v.is_empty());
+                warn = if mic_empty && camera_empty { 0.0 } else { 1.0 };
+            }
             let icon = json_val.get("icon").and_then(|v| v.as_str()).unwrap_or("");
 
             /* if name == "bt-batteries" {

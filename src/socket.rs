@@ -21,16 +21,25 @@ impl SocketDispatcher {
 
         let accept_clients = Arc::clone(&clients);
         let snapshot_stats = Arc::clone(&stats);
-        let burst_tx = tx.clone();
         thread::spawn(move || loop {
             match listener.accept() {
-                Ok((stream, _)) => {
+                Ok((mut stream, _)) => {
                     stream.set_nonblocking(true).ok();
-                    accept_clients.lock().unwrap().push(stream);
+
+                    let mut burst_ok = true;
                     if let Ok(snapshot) = snapshot_stats.lock() {
                         for update in ResourceUpdate::snapshot(&snapshot) {
-                            let _ = burst_tx.send(update);
+                            if let Some(message) = update.to_socket_message() {
+                                if stream.write_all(format!("{message}\n").as_bytes()).is_err() {
+                                    burst_ok = false;
+                                    break;
+                                }
+                            }
                         }
+                    }
+
+                    if burst_ok {
+                        accept_clients.lock().unwrap().push(stream);
                     }
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {

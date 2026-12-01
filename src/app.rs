@@ -4,13 +4,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use clap::{crate_name, crate_version, Parser};
+use colored::Colorize;
 
 use crate::collector::{spawn_polling, spawn_standby_aware_polling};
 use crate::commands::start_command_listener;
 use crate::config::Config;
 use crate::countdown::Countdown;
+use crate::security::start_security_monitor;
 use crate::socket::SocketDispatcher;
-use crate::sysutils::*;
+use crate::{dbg_println, sysutils::*};
 use crate::update::ResourceUpdate;
 use crate::utils::{log_to_file, write_json_atomic};
 use crate::SystemStats;
@@ -62,6 +64,16 @@ pub fn run() {
     let (upower_tx, upower_rx) = std::sync::mpsc::channel();
     spawn_upower_listener(upower_tx);
 
+    let (tx_pipewire, rx_pipewire) = std::sync::mpsc::channel();
+    thread::spawn(|| {
+        if let Err(e) = start_security_monitor(tx_pipewire) {
+            log_to_file(format!("PipeWire listener error: {:?}", e));
+            dbg_println!("{}", format!("PipeWire listener error: {:?}", e).red().to_string());
+        } else {
+            dbg_println!("{}", "PipeWire listener OK".green().to_string());
+        }
+    });
+
     let (tx, rx_cmds) = std::sync::mpsc::channel();
     let _ = start_command_listener(tx, "/tmp/ratatoskr_cmds");
 
@@ -79,6 +91,10 @@ pub fn run() {
 
         while let Ok(upower) = upower_rx.try_recv() {
             apply_event(&stats, &socket, ResourceUpdate::Upower(upower));
+        }
+
+        while let Ok(status) = rx_pipewire.try_recv() {
+            apply_event(&stats, &socket, ResourceUpdate::Pipewire(status));
         }
 
         while let Ok(cmd) = rx_cmds.try_recv() {
