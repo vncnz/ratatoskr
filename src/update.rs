@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use crate::{
     AvgLoadStats, BatteryStats, DiskStats, EmbeddedDisplayStats, NetworkStats, RamStats,
-    SystemStats, TempStats, UPowerStats, VolumeStats, WeatherStats,
+    SystemStats, TempStats, UPowerStats, VolumeStats, WeatherStats, CountdownStats,
 };
 
 #[derive(Clone)]
@@ -18,6 +18,7 @@ pub enum ResourceUpdate {
     Network(NetworkStats),
     Display(EmbeddedDisplayStats),
     Upower(UPowerStats),
+    Countdown(CountdownStats),
     Custom { resource: String, warning: f64, icon: Option<String>, data: Value },
 }
 
@@ -34,6 +35,7 @@ impl ResourceUpdate {
             Self::Network(_) => "network",
             Self::Display(_) => "display",
             Self::Upower(_) => "bt-batteries",
+            Self::Countdown(_) => "countdown",
             Self::Custom { resource, .. } => resource,
         }
     }
@@ -50,6 +52,7 @@ impl ResourceUpdate {
             Self::Network(value) => stats.network = Some(clone_resource(value)),
             Self::Display(value) => stats.display = Some(clone_resource(value)),
             Self::Upower(value) => stats.bluetooth_batteries = Some(clone_resource(value)),
+            Self::Countdown(value) => stats.countdown = if value.active { Some(clone_resource(value)) } else { None },
             Self::Custom { .. } => {}
         }
     }
@@ -66,6 +69,7 @@ impl ResourceUpdate {
         if let Some(value) = &stats.network { updates.push(ResourceUpdate::Network(clone_resource(value))); }
         if let Some(value) = &stats.display { updates.push(ResourceUpdate::Display(clone_resource(value))); }
         if let Some(value) = &stats.bluetooth_batteries { updates.push(ResourceUpdate::Upower(clone_resource(value))); }
+        if let Some(value) = &stats.countdown { updates.push(ResourceUpdate::Countdown(clone_resource(value))); }
         updates
     }
 
@@ -81,6 +85,7 @@ impl ResourceUpdate {
             Self::Network(value) => socket_fields(value),
             Self::Display(value) => socket_fields(value),
             Self::Upower(value) => socket_fields(value),
+            Self::Countdown(value) => socket_fields(value),
             Self::Custom { warning, icon, data, .. } => (*warning, icon.clone().unwrap_or_default(), data.clone()),
         };
 
@@ -119,3 +124,4 @@ impl From<BatteryStats> for ResourceUpdate { fn from(value: BatteryStats) -> Sel
 impl From<NetworkStats> for ResourceUpdate { fn from(value: NetworkStats) -> Self { Self::Network(value) } }
 impl From<EmbeddedDisplayStats> for ResourceUpdate { fn from(value: EmbeddedDisplayStats) -> Self { Self::Display(value) } }
 impl From<UPowerStats> for ResourceUpdate { fn from(value: UPowerStats) -> Self { Self::Upower(value) } }
+impl From<CountdownStats> for ResourceUpdate { fn from(value: CountdownStats) -> Self { Self::Countdown(value) } }

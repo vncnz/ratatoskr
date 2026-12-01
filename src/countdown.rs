@@ -1,7 +1,9 @@
 use std::time::{Duration, Instant};
 use regex::Regex;
+use serde::Serialize;
 
-#[derive(Debug, PartialEq, Clone)]
+#[derive(Debug, PartialEq, Clone, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum CountdownDirection {
     Up,
     Down
@@ -146,6 +148,23 @@ impl Countdown {
         if ratio >= 1.0 { 1.0 } else { ratio }
     }
 
+    pub fn snapshot(&self) -> crate::CountdownStats {
+        let (passed, text) = self.format_custom_duration();
+        let remaining_secs = self.time_remaining().1.as_secs();
+        crate::CountdownStats {
+            active: self.is_active(),
+            direction: match self.direction {
+                CountdownDirection::Up => "up".to_string(),
+                CountdownDirection::Down => "down".to_string(),
+            },
+            passed,
+            remaining_secs,
+            text,
+            progress: self.progress(),
+            warn: self.get_warning(),
+        }
+    }
+
     pub fn get_warning (&self) -> f64 {
         if self.direction == CountdownDirection::Down {
             self.progress() * 0.5
@@ -209,5 +228,24 @@ mod tests {
         let mut countdown = Countdown::new();
         assert_eq!(countdown.fill_from_timespan("off"), Ok(0));
         assert!(!countdown.is_active());
+    }
+
+    #[test]
+    fn stopped_countdown_has_inactive_snapshot() {
+        let countdown = Countdown::new();
+        let snapshot = countdown.snapshot();
+        assert!(!snapshot.active);
+        assert_eq!(snapshot.remaining_secs, 0);
+        assert_eq!(snapshot.text, "0s");
+    }
+
+    #[test]
+    fn pause_and_resume_keep_countdown_active() {
+        let mut countdown = Countdown::new();
+        assert_eq!(countdown.fill_from_timespan("1m"), Ok(60));
+        assert_eq!(countdown.fill_from_timespan("p"), Ok(0));
+        assert!(countdown.snapshot().active);
+        assert_eq!(countdown.fill_from_timespan("r"), Ok(0));
+        assert!(countdown.snapshot().active);
     }
 }

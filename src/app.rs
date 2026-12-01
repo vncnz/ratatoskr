@@ -1,12 +1,14 @@
 use std::panic;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{crate_name, crate_version, Parser};
 
 use crate::collector::{spawn_polling, spawn_standby_aware_polling};
+use crate::commands::start_command_listener;
 use crate::config::Config;
+use crate::countdown::Countdown;
 use crate::socket::SocketDispatcher;
 use crate::sysutils::*;
 use crate::update::ResourceUpdate;
@@ -39,6 +41,8 @@ pub fn run() {
     let config = Config::init("~/.config/ratatoskr/config.json");
     log_to_file(format!("Loaded configuration: {config:?}"));
 
+    let mut timer: Countdown = Countdown::new();
+
     let stats = Arc::new(Mutex::new(SystemStats::default()));
     let socket = SocketDispatcher::start("/tmp/ratatoskr.sock", Arc::clone(&stats))
         .expect("Failed to start Ratatoskr socket");
@@ -58,6 +62,11 @@ pub fn run() {
     let (upower_tx, upower_rx) = std::sync::mpsc::channel();
     spawn_upower_listener(upower_tx);
 
+    let (tx, rx_cmds) = std::sync::mpsc::channel();
+    let _ = start_command_listener(tx, "/tmp/ratatoskr_cmds");
+
+    let mut last_timer_refresh = Instant::now();
+
     loop {
         if let Ok(mut state) = stats.lock() {
             state.written_at = get_unix_time();
@@ -72,6 +81,52 @@ pub fn run() {
             apply_event(&stats, &socket, ResourceUpdate::Upower(upower));
         }
 
+        while let Ok(cmd) = rx_cmds.try_recv() {
+            match &*cmd {
+                /* "hide_notification" => {
+                    println!("hide!");
+                    if app.remove_notification() {
+                        app.request_redraw("hide_notification");
+                    } else {
+                        eprintln!("--- No remove?");
+                    }
+                }, */
+                /* "focus_next_urgent_window" => {
+                    match handle_niri_command("focus_next_urgent_window") {
+                        Ok(()) => {
+                            println!("Focused next urgent Niri window");
+                        },
+                        Err(err) => {
+                            eprintln!("{}", err.red());
+                        }
+                    }
+                }, */
+                _ => {
+                    println!("cmd to be parsed: {}", cmd);
+                    let parts: Vec<&str> = cmd.split(" ").collect();
+                    match parts.as_slice() {
+                        ["timer", value_str] => {
+                            match timer.fill_from_timespan(value_str) {
+                                Ok(secs) => {
+                                    last_timer_refresh = Instant::now();
+                                    publish_countdown(&stats, &socket, &timer);
+                                    eprintln!("Timer set to {} seconds", secs);
+                                },
+                                Err(err) => {
+                                    eprintln!("Error setting timer: {err}");
+                                }
+                            }
+                        }
+
+                        _ => {
+                            eprintln!("Unknown command");
+                        }
+                    };
+                }
+            };
+            // app.request_redraw();
+        }
+
         if config.write_json {
             if let Ok(state) = stats.lock() {
                 if let Err(error) = write_json_atomic("/tmp/ratatoskr.json", &*state) {
@@ -79,6 +134,11 @@ pub fn run() {
                     eprintln!("Failed to write sysinfo JSON: {error}");
                 }
             }
+        }
+
+        if timer.is_active() && last_timer_refresh.elapsed() >= Duration::from_secs(1) {
+            publish_countdown(&stats, &socket, &timer);
+            last_timer_refresh = Instant::now();
         }
 
         thread::sleep(Duration::from_millis(500));
@@ -112,4 +172,12 @@ fn network_changed(old: &crate::NetworkStats, new: &crate::NetworkStats) -> bool
 
 fn brightness_changed(old: &crate::EmbeddedDisplayStats, new: &crate::EmbeddedDisplayStats) -> bool {
     old.brightness_current != new.brightness_current
+}
+
+fn publish_countdown(
+    stats: &Arc<Mutex<SystemStats>>,
+    socket: &std::sync::mpsc::Sender<ResourceUpdate>,
+    timer: &Countdown,
+) {
+    apply_event(stats, socket, ResourceUpdate::Countdown(timer.snapshot()));
 }

@@ -1,6 +1,6 @@
 [package]
 name = "ratatoskr"
-version = "0.2.4"
+version = "0.3.0"
 edition = "2024"
 autobins = false
 
@@ -19,6 +19,7 @@ battery = { git = "https://github.com/trollLemon/rust-battery.git", version = "0
 shellexpand = "3.1.2"
 clap = { version = "4.6.1", features = ["derive", "cargo"] }
 regex = "1.13.2"
+libc = "0.2.191"
 
 
 [[bin]]

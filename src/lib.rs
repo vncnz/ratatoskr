@@ -9,6 +9,7 @@ pub mod socket;
 pub mod json_writer;
 pub mod countdown;
 pub mod app;
+pub mod commands;
 
 #[derive(Default, Clone, Serialize)]
 pub struct SystemStats {
@@ -22,6 +23,7 @@ pub struct SystemStats {
     pub network: Option<NetworkStats>,
     pub display: Option<EmbeddedDisplayStats>,
     pub bluetooth_batteries: Option<UPowerStats>,
+    pub countdown: Option<CountdownStats>,
     pub written_at: u64,
     pub metronome: bool
 }
@@ -220,4 +222,15 @@ pub struct UPowerStats {
     pub devices: Vec<BatteryDevice>,
     pub icon: String,
     pub warn: f64
+}
+
+#[derive(Default, Clone, Serialize, Debug)]
+pub struct CountdownStats {
+    pub active: bool,
+    pub direction: String,
+    pub passed: bool,
+    pub remaining_secs: u64,
+    pub text: String,
+    pub progress: f64,
+    pub warn: f64,
 }

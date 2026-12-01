@@ -70,7 +70,7 @@ impl Threshold {
                 if vals.len() == 2 {
                     Threshold { range: Some(vals[0]..vals[1]), high_is_better }
                 } else {
-                    Self::fallback_to_default(default_range, high_is_better, "formato numerico errato")
+                    Self::fallback_to_default(default_range, high_is_better, "Wrong number format")
                 }
             }
             Some(serde_json::Value::Null) => { Threshold { range: None, high_is_better } }
@@ -80,8 +80,8 @@ impl Threshold {
     }
 
     fn fallback_to_default(default: Option<[f64; 2]>, high_is_better: bool, reason: &str) -> Self {
-        if !reason.contains("assente") {
-            eprintln!("Config Warning: {}, uso il default.", reason);
+        if !reason.contains("Missed") {
+            eprintln!("Config Warning: {}, using defailt", reason);
         }
         let range = default.map(|d| d[0]..d[1]);
         Threshold { range, high_is_better }
