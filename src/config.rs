@@ -164,3 +164,30 @@ impl Config {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normal_thresholds_increase_warning() {
+        let threshold = Threshold {
+            range: Some(60.0..90.0),
+            high_is_better: false,
+        };
+        assert_eq!(threshold.get_warn_level(30.0), 0.0);
+        assert_eq!(threshold.get_warn_level(75.0), 0.5);
+        assert_eq!(threshold.get_warn_level(95.0), 1.0);
+    }
+
+    #[test]
+    fn reversed_thresholds_decrease_warning() {
+        let threshold = Threshold {
+            range: Some(20.0..70.0),
+            high_is_better: true,
+        };
+        assert_eq!(threshold.get_warn_level(10.0), 1.0);
+        assert_eq!(threshold.get_warn_level(45.0), 0.5);
+        assert_eq!(threshold.get_warn_level(80.0), 0.0);
+    }
+}

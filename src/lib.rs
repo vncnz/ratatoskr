@@ -3,8 +3,14 @@ use serde::{Deserialize, Serialize};
 pub mod utils;
 pub mod sysutils;
 pub mod config;
+pub mod update;
+pub mod collector;
+pub mod socket;
+pub mod json_writer;
+pub mod countdown;
+pub mod app;
 
-#[derive(Default, Serialize)]
+#[derive(Default, Clone, Serialize)]
 pub struct SystemStats {
     pub ram: Option<RamStats>,
     pub disk: Option<DiskStats>,
@@ -20,7 +26,7 @@ pub struct SystemStats {
     pub metronome: bool
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Clone, Serialize)]
 pub struct RamStats {
     pub total_memory: u64,
     pub used_memory: u64,
@@ -35,7 +41,7 @@ pub struct RamStats {
     pub warn: f64
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Clone, Serialize)]
 pub struct DiskStats {
     pub total_size: u64,
     pub used_size: u64,
@@ -44,7 +50,7 @@ pub struct DiskStats {
     pub warn: f64
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Clone, Serialize)]
 pub struct TempStats {
     pub sensor: String,
     pub value: f32,
@@ -53,7 +59,7 @@ pub struct TempStats {
     pub warn: f64
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub struct WeatherStats {
     pub icon: String,
     pub icon_name: String,
@@ -73,7 +79,7 @@ pub struct WeatherStats {
     pub warn: Option<f64>
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Clone, Serialize)]
 pub struct AvgLoadStats {
     pub m1: f64,
     pub m5: f64,
@@ -83,7 +89,7 @@ pub struct AvgLoadStats {
     pub color: String
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Clone, Serialize)]
 pub struct VolumeStats {
     pub value: i64,
     pub icon: String, // legacy
@@ -92,15 +98,8 @@ pub struct VolumeStats {
     pub headphones: i8,
     pub warn: f64
 }
-#[derive(Deserialize)]
-pub struct VolumeObj {
-    pub value: i64,
-    pub icon: String,
-    pub clazz: String,
-    pub headphones: i8
-}
 
-#[derive(Default, Serialize)]
+#[derive(Default, Clone, Serialize)]
 pub struct BatteryStats {
     pub percentage: i32,
     pub capacity: f32,
@@ -114,7 +113,7 @@ pub struct BatteryStats {
     pub warn: f64
 }
 
-#[derive(Default,Serialize,Debug)]
+#[derive(Default, Clone, Serialize, Debug)]
 pub struct NetworkStats {
     pub iface: String,
     pub conn_type: String,
@@ -126,7 +125,7 @@ pub struct NetworkStats {
     pub warn: f64
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Clone, Serialize)]
 pub struct EmbeddedDisplayStats {
     pub brightness_current: u32,
     pub brightness_max: u32,
@@ -216,7 +215,7 @@ impl From<u32> for UPowerDeviceKind {
     }
 }
 
-#[derive(Default, Serialize, Debug)]
+#[derive(Default, Clone, Serialize, Debug)]
 pub struct UPowerStats {
     pub devices: Vec<BatteryDevice>,
     pub icon: String,

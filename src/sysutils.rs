@@ -3,7 +3,7 @@ use std::{process::Command};
 use sysinfo::{Disks, System};
 use chrono::Utc;
 
-use crate::{AvgLoadStats, BatteryDevice, BatteryStats, DiskStats, EmbeddedDisplayStats, NetworkStats, RamStats, TempStats, UPowerDeviceKind, UPowerStats, VolumeObj, VolumeStats, WeatherStats, config::Config, dbg_println, utils};
+use crate::{AvgLoadStats, BatteryDevice, BatteryStats, DiskStats, EmbeddedDisplayStats, NetworkStats, RamStats, TempStats, UPowerDeviceKind, UPowerStats, VolumeStats, WeatherStats, config::Config, dbg_println};
 
 
 
@@ -128,35 +128,6 @@ pub fn get_sys_temperatures () -> Option<TempStats> {
         icon: "󱔱".into(),
         warn: 0.0
     })
-}
-
-// Legacy, just for legacy-ratatoskr
-#[deprecated]
-pub fn get_volume () -> Option<VolumeStats> {
-    let output = Command::new("volume.sh").arg("json").output();
-    let stdout = String::from_utf8(output.unwrap().stdout).unwrap();
-    // println!("\n{:?}", stdout);
-    let vol: Result<VolumeObj, _> = serde_json::from_str(&stdout);
-    if let Ok(volume) = vol {
-        let warn = if volume.value == 0 {
-            0.0
-        } else if volume.headphones == 1 {
-            utils::get_warn_level(40.0, 90.0, volume.value as f64, false)
-        } else {
-            utils::get_warn_level(0.0, 90.0, volume.value as f64, false).max(0.4)
-        };
-        
-        return Some(VolumeStats {
-            color: utils::get_color_gradient(40.0, 100.0, volume.value as f64, false),
-            icon: volume.icon,
-            value: volume.value,
-            clazz: volume.clazz,
-            headphones: volume.headphones,
-            warn
-        })
-    } else {
-        Some(VolumeStats::default())
-    }
 }
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -871,20 +842,6 @@ fn query_and_send(
     let _ = tx.send(obj);
 }
 
-fn parse_upower_event(line: &str) -> Option<&str> {
-    line.rsplit_once(": ").map(|(_, path)| path.trim())
-}
-
-fn parse_upower_event_type(line: &str) -> Option<&str> {
-    if let Some(bracket_pos) = line.find(']') {
-        if let Some(colon_pos) = line.rfind(": ") {
-            let between = &line[bracket_pos + 1..colon_pos];
-            return Some(between.trim());
-        }
-    }
-    None
-}
-
 fn read_upower_device(conn: &Connection, path: &OwnedObjectPath) -> Option<BatteryDevice> {
     let dev = Proxy::new(
         conn,
@@ -1052,7 +1009,7 @@ pub fn spawn_bluetooth_listener(tx: Sender<Vec<BluetoothDevice>>) {
                 devices
             };
             let proxy = Proxy::new(&conn_clone, "org.bluez", "/", "org.freedesktop.DBus.ObjectManager").unwrap();
-            if let Ok(mut stream) = proxy.receive_signal("InterfacesAdded") {
+            if let Ok(stream) = proxy.receive_signal("InterfacesAdded") {
                 for _signal in stream {
                     let devices = collect_devices();
                     if let Ok(sender) = tx_clone.lock() {
@@ -1081,7 +1038,7 @@ pub fn spawn_bluetooth_listener(tx: Sender<Vec<BluetoothDevice>>) {
                 devices
             };
             let proxy = Proxy::new(&conn_clone2, "org.bluez", "/", "org.freedesktop.DBus.ObjectManager").unwrap();
-            if let Ok(mut stream) = proxy.receive_signal("InterfacesRemoved") {
+            if let Ok(stream) = proxy.receive_signal("InterfacesRemoved") {
                 for _signal in stream {
                     let devices = collect_devices();
                     if let Ok(sender) = tx_clone2.lock() {
@@ -1111,7 +1068,7 @@ pub fn spawn_bluetooth_listener(tx: Sender<Vec<BluetoothDevice>>) {
                 devices
             };
             let proxy = Proxy::new(&conn_clone3, "org.bluez", "/", "org.freedesktop.DBus.Properties").unwrap();
-            if let Ok(mut stream) = proxy.receive_signal("PropertiesChanged") {
+            if let Ok(stream) = proxy.receive_signal("PropertiesChanged") {
                 for _signal in stream {
                     let devices = collect_devices();
                     if let Ok(sender) = tx_clone3.lock() {

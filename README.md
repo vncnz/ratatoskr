@@ -139,4 +139,3 @@ Please note that this is a personal project, for personal use, developed in my (
 - ~~Make config optional~~ Done!
 - Update external batteries information on percentage changes
 - Publish on AUR
-- Create a GIF?

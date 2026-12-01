@@ -2,6 +2,7 @@
 name = "ratatoskr"
 version = "0.2.4"
 edition = "2024"
+autobins = false
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -10,21 +11,16 @@ sysinfo = "0.35.0"
 once_cell = "1.19"
 niri-ipc = "=25.5.1"
 freedesktop-icons = "0.4"
-libpulse-binding = "2"
+# libpulse-binding = "2"
 chrono = "0.4.41"
 zbus = "4"
 zvariant = "4"
 battery = { git = "https://github.com/trollLemon/rust-battery.git", version = "0.7.8" }
 shellexpand = "3.1.2"
-colored = "3.1.1"
 clap = { version = "4.6.1", features = ["derive", "cargo"] }
+regex = "1.13.2"
 
 
 [[bin]]
 name = "ratatoskr"
-path = "src/bin/sock_ratatoskr.rs"
-
-
-[[bin]]
-name = "legacy-ratatoskr"
-path = "src/bin/legacy_ratatoskr.rs"
+path = "src/main.rs"

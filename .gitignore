@@ -17,3 +17,4 @@ target/
 #.idea/
 nohup.out
 Cargo.lock
+.vscode/settings.json
