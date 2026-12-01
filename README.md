@@ -121,9 +121,47 @@ If you set true as write_json, ratatoskr will write to disk /tmp/ratatoskr.json 
 
 Ratatoskr can report processes currently accessing microphone and camera devices. It combines PipeWire metadata with kernel-level device event monitoring, so applications using PipeWire or PulseAudio/PipeWire compatibility can be identified by name, while direct ALSA or device access is detected as a bypass. When privileged `fanotify` monitoring is unavailable, it falls back to procfs device and process inspection.
 
+### Why
+
+While many laptops have a hardware-wired LED for the camera, most microphones have no physical indicator. Furthermore, sophisticated software can sometimes bypass firmware-controlled LEDs. Ratatoskr acts as your digital "status light" for these peripherals, sending a dedicated message through the socket.
+
+Most software indicators only show what the sound server (PipeWire/PulseAudio) reports. Ratatoskr can detect applications that access capture devices directly through ALSA or V4L2, even when they bypass PipeWire.
+
+Instead of trusting a single software layer, Ratatoskr independently verifies device activity from multiple sources.
+
 ## Countdown
 
 Ratatoskr includes a countdown timer that can count down from a duration or count up from zero. Send a command through the control socket, for example `timer 10m30s`, `timer 45s`, or `timer up`. Use `timer p` and `timer r` to pause and resume it, or `timer off` to stop it. Countdown state is published with system updates over the configured socket and JSON output.
+
+For example:
+
+```bash
+echo "timer 10s" > /tmp/ratatoskr_cmds
+echo "timer 1m30s" > /tmp/ratatoskr_cmds
+echo "timer 15m" > /tmp/ratatoskr_cmds
+```
+
+You can remove the timer with the command `timer off`:
+
+```bash
+echo "timer off" > /tmp/ratatoskr_cmds
+```
+
+For your convenience, you can declare a function in your .bashrc like the following:
+
+```bash
+tm() {
+    echo "timer $1" > /tmp/ratatoskr_cmds
+}
+```
+
+With this shortcut, you can set/remove a timer typing in your terminal just this:
+
+```bash
+tm 10s
+tm 1m30s
+tm off
+```
 
 ## Tips
 
