@@ -43,8 +43,6 @@ pub fn run() {
     let config = Config::init("~/.config/ratatoskr/config.json");
     log_to_file(format!("Loaded configuration: {config:?}"));
 
-    let mut timer: Countdown = Countdown::new();
-
     let stats = Arc::new(Mutex::new(SystemStats::default()));
     let socket = SocketDispatcher::start("/tmp/ratatoskr.sock", Arc::clone(&stats))
         .expect("Failed to start Ratatoskr socket");
@@ -70,6 +68,17 @@ pub fn run() {
 
     let (upower_tx, upower_rx) = std::sync::mpsc::channel();
     spawn_upower_listener(upower_tx);
+    let upower_stats = Arc::clone(&stats);
+    let upower_socket = socket.clone();
+    thread::spawn(move || {
+        for upower in upower_rx {
+            apply_event(
+                &upower_stats,
+                &upower_socket,
+                ResourceUpdate::Upower(upower),
+            );
+        }
+    });
 
     let (tx_pipewire, rx_pipewire) = std::sync::mpsc::channel();
     thread::spawn(|| {
@@ -80,70 +89,30 @@ pub fn run() {
             dbg_println!("{}", "PipeWire listener OK".green().to_string());
         }
     });
+    let pipewire_stats = Arc::clone(&stats);
+    let pipewire_socket = socket.clone();
+    thread::spawn(move || {
+        for status in rx_pipewire {
+            apply_event(
+                &pipewire_stats,
+                &pipewire_socket,
+                ResourceUpdate::Pipewire(status),
+            );
+        }
+    });
 
     let (tx, rx_cmds) = std::sync::mpsc::channel();
     let _ = start_command_listener(tx, "/tmp/ratatoskr_cmds");
-
-    let mut last_timer_refresh = Instant::now();
+    let command_stats = Arc::clone(&stats);
+    let command_socket = socket.clone();
+    thread::spawn(move || {
+        process_command_events(rx_cmds, command_stats, command_socket);
+    });
 
     loop {
         if let Ok(mut state) = stats.lock() {
             state.written_at = get_unix_time();
             state.metronome = !state.metronome;
-        }
-
-        while let Ok(upower) = upower_rx.try_recv() {
-            apply_event(&stats, &socket, ResourceUpdate::Upower(upower));
-        }
-
-        while let Ok(status) = rx_pipewire.try_recv() {
-            apply_event(&stats, &socket, ResourceUpdate::Pipewire(status));
-        }
-
-        while let Ok(cmd) = rx_cmds.try_recv() {
-            match &*cmd {
-                /* "hide_notification" => {
-                    println!("hide!");
-                    if app.remove_notification() {
-                        app.request_redraw("hide_notification");
-                    } else {
-                        eprintln!("--- No remove?");
-                    }
-                }, */
-                /* "focus_next_urgent_window" => {
-                    match handle_niri_command("focus_next_urgent_window") {
-                        Ok(()) => {
-                            println!("Focused next urgent Niri window");
-                        },
-                        Err(err) => {
-                            eprintln!("{}", err.red());
-                        }
-                    }
-                }, */
-                _ => {
-                    println!("cmd to be parsed: {}", cmd);
-                    let parts: Vec<&str> = cmd.split(" ").collect();
-                    match parts.as_slice() {
-                        ["timer", value_str] => {
-                            match timer.fill_from_timespan(value_str) {
-                                Ok(secs) => {
-                                    last_timer_refresh = Instant::now();
-                                    publish_countdown(&stats, &socket, &timer);
-                                    eprintln!("Timer set to {} seconds", secs);
-                                },
-                                Err(err) => {
-                                    eprintln!("Error setting timer: {err}");
-                                }
-                            }
-                        }
-
-                        _ => {
-                            eprintln!("Unknown command");
-                        }
-                    };
-                }
-            };
-            // app.request_redraw();
         }
 
         if config.write_json {
@@ -155,12 +124,58 @@ pub fn run() {
             }
         }
 
-        if timer.is_active() && last_timer_refresh.elapsed() >= Duration::from_secs(1) {
-            publish_countdown(&stats, &socket, &timer);
-            last_timer_refresh = Instant::now();
-        }
-
         thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn process_command_events(
+    rx_cmds: std::sync::mpsc::Receiver<String>,
+    stats: Arc<Mutex<SystemStats>>,
+    socket: std::sync::mpsc::Sender<ResourceUpdate>,
+) {
+    let mut timer = Countdown::new();
+    let mut last_timer_refresh = Instant::now();
+
+    loop {
+        match rx_cmds.recv_timeout(Duration::from_secs(1)) {
+            Ok(cmd) => {
+                process_command(&cmd, &mut timer, &stats, &socket);
+                last_timer_refresh = Instant::now();
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if timer.is_active() && last_timer_refresh.elapsed() >= Duration::from_secs(1) {
+                    publish_countdown(&stats, &socket, &timer);
+                    last_timer_refresh = Instant::now();
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+fn process_command(
+    cmd: &str,
+    timer: &mut Countdown,
+    stats: &Arc<Mutex<SystemStats>>,
+    socket: &std::sync::mpsc::Sender<ResourceUpdate>,
+) {
+    println!("cmd to be parsed: {cmd}");
+
+    match cmd.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["timer", value_str] => match timer.fill_from_timespan(value_str) {
+            Ok(secs) => {
+                publish_countdown(stats, socket, timer);
+                eprintln!("Timer set to {} seconds", secs);
+            }
+            Err(err) => eprintln!("Error setting timer: {err}"),
+        },
+        /* ["dummy"] => {
+            println!("Received dummy command");
+        }, */
+        /* ["dummy", param1, param2] => {
+            println!("Received dummy command with parameters: {param1}, {param2}");
+        } */
+        _ => eprintln!("Unknown command"),
     }
 }
 
